@@ -17,3 +17,9 @@ jobs:
           ASSET_KEY: ${{ secrets.ASSET_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
         run: bash assemble/build.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: video
+          path: out/final.mp4
+          retention-days: 1
