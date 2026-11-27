@@ -65,6 +65,31 @@ Write exactly ${lines} narration lines. Each line is one spoken sentence of 10 t
 Return ONLY JSON: {"title": str, "summary": str (3 sentences of the story so far including this part), "lines": [{"narration": str, "scene": str}]}`;
 }
 
+
+const LEGENDS = ["Bloody Mary (folklore)","Slender Man","La Llorona","Jersey Devil","Wendigo","Mothman","Black Shuck","Headless Horseman","Banshee","Baba Yaga","Kuchisake-onna","Aokigahara","Hook Man urban legend","Resurrection Mary","Mary Celeste","Winchester Mystery House","Bell Witch","Flatwoods Monster","Skinwalker","Dyatlov Pass incident","Lady in White (ghost)","Phantom hitchhiker","Chupacabra","Ouija","Roanoke Colony"];
+async function pickStory(env, genre) {
+  const used = (await env.KV.get("used", "json")) || [];
+  const g = /horror|scary|creepy|ghost|nosleep/i.test(genre) ? "nosleep" : "shortscarystories";
+  try {
+    const r = await fetch(`https://www.reddit.com/r/${g}/top/.rss?t=week&limit=15`, { headers: { "user-agent": "story-video-bot/1.0" } });
+    if (r.ok) {
+      const x = await r.text();
+      const items = [...x.matchAll(/<entry>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<link href="([^"]+)"[\s\S]*?<content[^>]*>([\s\S]*?)<\/content>/g)];
+      for (const m of items) {
+        if (used.includes(m[2])) continue;
+        const text = m[3].replace(/&lt;[^&]*?&gt;/g, " ").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/\s+/g, " ").slice(0, 4000);
+        used.push(m[2]); await env.KV.put("used", JSON.stringify(used.slice(-200)));
+        return { title: m[1].trim(), text, source: "Reddit r/" + g + " top of the week", link: m[2] };
+      }
+    }
+  } catch (e) {}
+  const pool = LEGENDS.filter(l => !used.includes(l));
+  const t = (pool.length ? pool : LEGENDS)[Math.floor(Math.random() * (pool.length || LEGENDS.length))];
+  used.push(t); await env.KV.put("used", JSON.stringify(used.slice(-200)));
+  const src = await research(t);
+  return { title: t, text: src.text, source: "Wikipedia legend list (Reddit not reachable)" };
+}
+
 // ---------- job pipeline, one slice per cron tick ----------
 async function tick(env) {
   const list = await env.KV.list({ prefix: "job:" });
@@ -85,6 +110,7 @@ async function tick(env) {
 async function step(env, job) {
   const key = job.id + "p" + (job.part || 1);
   if (job.state === "new") {
+    if (job.auto && !job.src) { const st = await pickStory(env, job.topic); job.src = { title: st.title, text: st.text }; job.topic = st.title; job.source = st.source; await say(env, job.chat, `I picked: ${st.title} (from ${st.source}). Writing the script in my own words.`); }
     const src = job.src || (job.src = await research(job.topic));
     const lines = job.preview ? 1 : Math.max(2, Math.round((job.minutes || 1) * 12));
     const s = await brain(env, scriptPrompt(job.topic, { title: src.title, text: (src.text || "").slice(0, 4000) }, lines, job.prev || "", job.part || 1, job.parts || 1));
@@ -170,12 +196,12 @@ export default {
     const t = m.text.trim();
     if (t === "/start") { await say(env, chat, "Send /test Hurrem Sultan for 4 sample images, or /story <topic> for a full video."); return new Response("ok"); }
     const mm = t.match(/^\/(test|story)\s+(.+)/i);
-    let topic = mm ? mm[2] : t; const preview = mm ? mm[1].toLowerCase() === "test" : false;
+    let topic = mm ? mm[2] : t; const auto = !mm && t.split(/\s+/).length <= 8 || (mm && /^(a |some |any )?(horror|scary|creepy|ghost)/i.test(mm[2]) && mm[2].split(/\s+/).length <= 6); const preview = mm ? mm[1].toLowerCase() === "test" : false;
     let minutes = 1, parts = 1;
     const mp = topic.match(/\b(\d+)\s*parts?\b/i); if (mp) { parts = Math.min(+mp[1], 20); topic = topic.replace(mp[0], ""); }
     const mn = topic.match(/\b(\d+)\s*min(ute)?s?\b/i); if (mn) { minutes = Math.min(+mn[1], 15); topic = topic.replace(mn[0], ""); }
     const id = Date.now().toString(36);
-    await env.KV.put(`job:${id}`, JSON.stringify({ id, chat, topic: topic.trim(), preview, minutes, parts, part: 1, state: "new" }), { expirationTtl: 604800 });
+    await env.KV.put(`job:${id}`, JSON.stringify({ id, chat, topic: topic.trim(), preview, auto, minutes, parts, part: 1, state: "new" }), { expirationTtl: 604800 });
     await say(env, chat, `Got it: ${topic.trim()}${preview ? " (test, 4 images)" : `, ${parts} part(s) of ${minutes} min`}. Researching and writing the script.`);
     return new Response("ok");
   },
