@@ -55,13 +55,14 @@ async function research(topic) {
   } catch { return { title: topic, text: "" }; }
 }
 
-const STYLE = "same cartoon man character with big round white head, two small black dot eyes, no mouth, thick black outline, dark grey trench coat and black scarf, in a dark moody painted horror scene, polished digital painting, cinematic, no text, no letters";
+const CAMS = ["wide establishing shot, the hero small in the frame", "medium shot of the hero doing the action", "close-up on the most important object or detail of the scene", "dramatic low angle shot from a different side"];
+const STYLE = "cartoon man from the reference image with big round white head, two small black dot eyes, no mouth, thick black outline, dark grey trench coat and black scarf, in a dark moody painted horror scene, polished digital painting, cinematic, no text, no letters";
 function scriptPrompt(topic, src, lines, prev, part, parts) {
   return `You write narrated story videos in second person ("you"), hook in the first 3 seconds, a cliffhanger at the end of the part. Topic: "${topic}". This is part ${part} of ${parts}.
 ${prev ? "Story so far: " + prev + "\nContinue from there, do not repeat." : ""}
 Facts (${src.title}):\n${src.text}\n
-Write exactly ${lines} narration lines. Each line is one spoken sentence of 10 to 14 words. Each line has 4 "shots": 4 different short visual descriptions (camera angle, place, mood) of that moment, in English, no text in the image, no real person names, never ask for readable writing.
-Return ONLY JSON: {"title": str, "summary": str (3 sentences of the story so far including this part), "lines": [{"narration": str, "shots": [str, str, str, str]}]}`;
+Write exactly ${lines} narration lines. Each line is one spoken sentence of 10 to 14 words. Each line has a "scene": ONE concrete picture of exactly what that sentence says, 25 to 35 words, in English: the place, what the hero is doing, the key objects or other people, the light and mood. It must be understandable without the other lines (name the place and objects every time). Never write sounds, music or feelings only. No text in the image, no real person names.
+Return ONLY JSON: {"title": str, "summary": str (3 sentences of the story so far including this part), "lines": [{"narration": str, "scene": str}]}`;
 }
 
 // ---------- job pipeline, one slice per cron tick ----------
@@ -87,7 +88,7 @@ async function step(env, job) {
     const src = job.src || (job.src = await research(job.topic));
     const lines = job.preview ? 1 : Math.max(2, Math.round((job.minutes || 1) * 12));
     const s = await brain(env, scriptPrompt(job.topic, { title: src.title, text: (src.text || "").slice(0, 4000) }, lines, job.prev || "", job.part || 1, job.parts || 1));
-    const L = (s.lines || []).slice(0, lines).map(l => ({ narration: l.narration, shots: (l.shots || []).concat([l.narration, l.narration, l.narration]).slice(0, 4) }));
+    const L = (s.lines || []).slice(0, lines).map(l => ({ narration: l.narration, shots: CAMS.map(c => (l.scene || l.narration) + ", " + c) }));
     if (!L.length) throw new Error("empty script");
     job.title = s.title; job.summary = s.summary || ""; job.nlines = L.length; job.images = 0;
     await env.KV.put(`script:${key}`, JSON.stringify(L), { expirationTtl: 604800 });
@@ -101,7 +102,7 @@ async function step(env, job) {
     while (job.images < job.shots.length && Date.now() - t0 < 24000) {
       const i = job.images;
       let bin;
-      try { bin = await klein(env, job.shots[i] + ". " + STYLE, 768, 432, ref ? [ref] : []); }
+      try { bin = await klein(env, "Scene to draw: " + job.shots[i] + ". The scene and setting fill the image. Draw the hero as the " + STYLE, 768, 432, ref ? [ref] : []); }
       catch (e) {
         if (/neuron|limit|quota|4006|capacity/i.test(String(e))) {
           const d = new Date(); d.setUTCHours(24, 5, 0, 0); job.sleepUntil = d.getTime();
