@@ -18,4 +18,4 @@ for i in $(seq 0 $((N-1))); do
   echo "file seg$i.mp4" >> list.txt
 done
 ffmpeg -y -f concat -safe 0 -i list.txt -c copy final.mp4
-curl -fsS -F chat_id="$CHAT" -F video=@final.mp4 -F supports_streaming=true "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo" > /dev/null
+curl -fsS -F chat_id="$CHAT" -F video=@final.mp4 -F supports_streaming=true "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendVideo" > send.json || true
