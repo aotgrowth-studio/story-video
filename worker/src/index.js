@@ -61,7 +61,7 @@ function scriptPrompt(topic, src, lines, prev, part, parts) {
   return `You write narrated story videos in second person ("you"), hook in the first 3 seconds, a cliffhanger at the end of the part. Topic: "${topic}". This is part ${part} of ${parts}.
 ${prev ? "Story so far: " + prev + "\nContinue from there, do not repeat." : ""}
 Facts (${src.title}):\n${src.text}\n
-Write exactly ${lines} narration lines. Each line is one spoken sentence of 10 to 14 words. Each line has a "scene": ONE concrete picture of exactly what that sentence says, 25 to 35 words, in English: the place, what the hero is doing, the key objects or other people, the light and mood. It must be understandable without the other lines (name the place and objects every time). Never write sounds, music or feelings only. No text in the image, no real person names.
+Write exactly ${lines} narration lines. Each line is one spoken sentence of 18 to 22 words (never fewer than 16, count them). Each line has a "scene": ONE concrete picture of exactly what that sentence says, 25 to 35 words, in English: the place, what the hero is doing, the key objects or other people, the light and mood. It must be understandable without the other lines (name the place and objects every time). Never write sounds, music or feelings only. No text in the image, no real person names.
 Return ONLY JSON: {"title": str, "summary": str (3 sentences of the story so far including this part), "lines": [{"narration": str, "scene": str}]}`;
 }
 
@@ -174,16 +174,6 @@ export default {
   async scheduled(_e, env, ctx) { ctx.waitUntil(tick(env)); },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
-    if (url.pathname === "/dbg") {
-      if (url.searchParams.get("k") !== env.ASSET_KEY) return new Response("no", { status: 403 });
-      try {
-        const refKey = url.searchParams.get("ref");
-        const refs = refKey ? [await env.KV.get(refKey, "arrayBuffer")] : [];
-        const bin = await klein(env, url.searchParams.get("prompt"), 768, 432, refs);
-        if (url.searchParams.get("save")) await env.KV.put(url.searchParams.get("save"), bin, { expirationTtl: 7776000 });
-        return new Response(bin, { headers: { "content-type": "image/jpeg" } });
-      } catch (e) { return new Response("ERR " + e, { status: 500 }); }
-    }
     // Assets for GitHub Actions
     if (url.pathname.startsWith("/job/")) {
       if (url.searchParams.get("k") !== env.ASSET_KEY) return new Response("no", { status: 403 });
