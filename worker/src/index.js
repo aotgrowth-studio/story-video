@@ -35,10 +35,10 @@ async function brain(env, prompt) {
       body: JSON.stringify({ model: "meta-llama/llama-3.3-70b-instruct:free", messages: [{ role: "user", content: prompt }] }) });
     const j = await r.json(); return j.choices[0].message.content; });
   tries.push(async () => {
-    const j = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", { messages: [{ role: "user", content: prompt }], max_tokens: 3000 });
+    const j = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", { messages: [{ role: "user", content: prompt }], max_tokens: 6000 });
     return j.response; });
   for (const t of tries) {
-    try { const txt = await t(); if (txt && typeof txt === 'object') return txt; const m = String(txt).match(/\{[\s\S]*\}/); return JSON.parse(m[0]); }
+    try { const txt = await t(); if (txt && typeof txt === 'object') return txt; const m = String(txt).match(/\{[\s\S]*\}/); if (!m) throw new Error('no json: ' + JSON.stringify(txt).slice(0, 150)); return JSON.parse(m[0]); }
     catch (e) { errs.push(String(e).slice(0, 80)); }
   }
   throw new Error("all brains failed: " + errs.join(" | "));
