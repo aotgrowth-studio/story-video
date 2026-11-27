@@ -38,7 +38,7 @@ async function brain(env, prompt) {
     const j = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", { messages: [{ role: "user", content: prompt }], max_tokens: 3000 });
     return j.response; });
   for (const t of tries) {
-    try { const txt = await t(); const m = String(txt).match(/\{[\s\S]*\}/); return JSON.parse(m[0]); }
+    try { const txt = await t(); if (txt && typeof txt === 'object') return txt; const m = String(txt).match(/\{[\s\S]*\}/); return JSON.parse(m[0]); }
     catch (e) { errs.push(String(e).slice(0, 80)); }
   }
   throw new Error("all brains failed: " + errs.join(" | "));
@@ -55,11 +55,13 @@ async function research(topic) {
   } catch { return { title: topic, text: "" }; }
 }
 
-function scriptPrompt(topic, src, n) {
-  return `You write short narrated history videos. Topic: "${topic}".
-Facts from Wikipedia (${src.title}):\n${src.text}\n
-Write a ${n}-scene video. Be factually faithful to the facts above; do not invent events.
-Return ONLY JSON: {"title": str, "scenes": [{"narration": str (2-3 sentences, spoken), "image_prompt": str (detailed painterly cinematic scene description in English, no text in image, no modern objects, consistent art style: "oil painting, dramatic lighting, Ottoman-era palette" adapt to topic)}]}`;
+const STYLE = "same cartoon character with big round white head, two small black dot eyes, thick black outline, green dress and white headscarf, in a richly painted dark moody scene, polished digital painting, cinematic, no text, no letters";
+function scriptPrompt(topic, src, lines, prev, part, parts) {
+  return `You write narrated story videos in second person ("you"), hook in the first 3 seconds, a cliffhanger at the end of the part. Topic: "${topic}". This is part ${part} of ${parts}.
+${prev ? "Story so far: " + prev + "\nContinue from there, do not repeat." : ""}
+Facts (${src.title}):\n${src.text}\n
+Write exactly ${lines} narration lines. Each line is one spoken sentence of 10 to 14 words. Each line has 4 "shots": 4 different short visual descriptions (camera angle, place, mood) of that moment, in English, no text in the image, no real person names, never ask for readable writing.
+Return ONLY JSON: {"title": str, "summary": str (3 sentences of the story so far including this part), "lines": [{"narration": str, "shots": [str, str, str, str]}]}`;
 }
 
 // ---------- job pipeline, one slice per cron tick ----------
@@ -68,44 +70,71 @@ async function tick(env) {
   for (const k of list.keys) {
     const job = await env.KV.get(k.name, "json");
     if (!job || job.state === "done" || job.state === "failed") continue;
+    if (job.sleepUntil && Date.now() < job.sleepUntil) continue;
+    job.sleepUntil = 0;
     try { await step(env, job); } catch (e) {
       job.fails = (job.fails || 0) + 1; job.err = String(e).slice(0, 200);
-      if (job.fails >= 5) { job.state = "failed"; await say(env, job.chat, `Stopped: ${job.err}. Progress is saved.`); }
+      if (job.fails >= 8) { job.state = "failed"; await say(env, job.chat, `Stopped: ${job.err}. Progress is saved.`); }
     }
-    await env.KV.put(k.name, JSON.stringify(job), { expirationTtl: 60 * 60 * 24 * 7 });
-    return; // one job per tick
+    await env.KV.put(k.name, JSON.stringify(job), { expirationTtl: 60 * 60 * 24 * 14 });
+    return;
   }
 }
 
 async function step(env, job) {
+  const key = job.id + "p" + (job.part || 1);
   if (job.state === "new") {
-    const src = await research(job.topic);
-    const s = await brain(env, scriptPrompt(job.topic, src, job.scenes));
-    job.title = s.title; job.script = s.scenes.slice(0, job.scenes); job.images = 0; job.state = "images";
-    await say(env, job.chat, `Script ready: ${job.title}. Making ${job.script.length} images now.`);
+    const src = job.src || (job.src = await research(job.topic));
+    const lines = job.preview ? 1 : Math.max(2, Math.round((job.minutes || 1) * 12));
+    const s = await brain(env, scriptPrompt(job.topic, { title: src.title, text: (src.text || "").slice(0, 4000) }, lines, job.prev || "", job.part || 1, job.parts || 1));
+    const L = (s.lines || []).slice(0, lines).map(l => ({ narration: l.narration, shots: (l.shots || []).concat([l.narration, l.narration, l.narration]).slice(0, 4) }));
+    if (!L.length) throw new Error("empty script");
+    job.title = s.title; job.summary = s.summary || ""; job.nlines = L.length; job.images = 0;
+    await env.KV.put(`script:${key}`, JSON.stringify(L), { expirationTtl: 604800 });
+    job.shots = L.flatMap(l => l.shots); job.state = "images";
+    await say(env, job.chat, `Script ready: ${job.title} (part ${job.part || 1} of ${job.parts || 1}). Making ${job.shots.length} images.`);
     return;
   }
   if (job.state === "images") {
-    const i = job.images, sc = job.script[i];
-    const r = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", { prompt: sc.image_prompt, steps: 6 });
-    const bin = Uint8Array.from(atob(r.image), c => c.charCodeAt(0));
-    await env.KV.put(`img:${job.id}:${i}`, bin, { expirationTtl: 60 * 60 * 24 * 3 });
-    if (job.preview) await sendPhoto(env, job.chat, bin, `Scene ${i + 1}: ${sc.narration}`);
-    job.images++;
-    if (job.images >= job.script.length) {
-      if (job.preview) { job.state = "done"; await say(env, job.chat, "These are the test scenes. Tell me if you like the look before I make a full video."); }
-      else { job.state = "assemble"; }
+    const ref = await env.KV.get("ref:char", "arrayBuffer");
+    const t0 = Date.now();
+    while (job.images < job.shots.length && Date.now() - t0 < 20000) {
+      const i = job.images;
+      let bin;
+      try { bin = await klein(env, job.shots[i] + ". " + STYLE, 768, 432, ref ? [ref] : []); }
+      catch (e) {
+        if (/neuron|limit|quota|4006|capacity/i.test(String(e))) {
+          const d = new Date(); d.setUTCHours(24, 5, 0, 0); job.sleepUntil = d.getTime();
+          await say(env, job.chat, `Daily free image limit reached at ${job.images} of ${job.shots.length}. Continuing automatically after the reset.`);
+          return;
+        }
+        throw e;
+      }
+      await env.KV.put(`img:${key}:${i}`, bin, { expirationTtl: 60 * 60 * 24 * 7 });
+      if (job.preview) await sendPhoto(env, job.chat, bin, `Scene ${i + 1}`);
+      job.images++;
     }
+    if (job.images >= job.shots.length) job.state = job.preview ? "done" : "assemble";
     return;
   }
   if (job.state === "assemble") {
     const r = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, { method: "POST",
       headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "story-video-bot" },
-      body: JSON.stringify({ event_type: "assemble", client_payload: { id: job.id, chat: job.chat, base: env.PUBLIC_URL } }) });
+      body: JSON.stringify({ event_type: "assemble", client_payload: { id: key, chat: String(job.chat), base: env.PUBLIC_URL } }) });
     if (!r.ok) throw new Error("github dispatch " + r.status);
-    job.state = "done";
-    await say(env, job.chat, "Images done. Building the video now, it takes a few minutes.");
+    await say(env, job.chat, `Part ${job.part || 1} images done. Building the video, a few minutes.`);
+    if ((job.part || 1) < (job.parts || 1)) { job.prev = job.summary; job.part = (job.part || 1) + 1; job.state = "new"; }
+    else job.state = "done";
   }
+}
+
+async function klein(env, prompt, w, h, refs) {
+  const form = new FormData();
+  form.append("prompt", prompt); form.append("width", String(w)); form.append("height", String(h));
+  (refs || []).forEach((b, i) => form.append("input_image_" + i, new Blob([b], { type: "image/jpeg" })));
+  const rq = new Request("http://dummy", { method: "POST", body: form });
+  const r = await env.AI.run("@cf/black-forest-labs/flux-2-klein-4b", { multipart: { body: rq.body, contentType: rq.headers.get("content-type") } });
+  return Uint8Array.from(atob(r.image), c => c.charCodeAt(0));
 }
 
 // ---------- HTTP ----------
@@ -113,11 +142,21 @@ export default {
   async scheduled(_e, env, ctx) { ctx.waitUntil(tick(env)); },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
+    if (url.pathname === "/dbg") {
+      if (url.searchParams.get("k") !== env.ASSET_KEY) return new Response("no", { status: 403 });
+      try {
+        const refKey = url.searchParams.get("ref");
+        const refs = refKey ? [await env.KV.get(refKey, "arrayBuffer")] : [];
+        const bin = await klein(env, url.searchParams.get("prompt"), 768, 432, refs);
+        if (url.searchParams.get("save")) await env.KV.put(url.searchParams.get("save"), bin, { expirationTtl: 7776000 });
+        return new Response(bin, { headers: { "content-type": "image/jpeg" } });
+      } catch (e) { return new Response("ERR " + e, { status: 500 }); }
+    }
     // Assets for GitHub Actions
     if (url.pathname.startsWith("/job/")) {
       if (url.searchParams.get("k") !== env.ASSET_KEY) return new Response("no", { status: 403 });
       const [, , id, what] = url.pathname.split("/");
-      if (what === "script") return new Response(JSON.stringify((await env.KV.get(`job:${id}`, "json")).script), { headers: { "content-type": "application/json" } });
+      if (what === "script") return new Response(await env.KV.get(`script:${id}`), { headers: { "content-type": "application/json" } });
       const b = await env.KV.get(`img:${id}:${what}`, "arrayBuffer");
       return b ? new Response(b, { headers: { "content-type": "image/jpeg" } }) : new Response("none", { status: 404 });
     }
@@ -130,11 +169,13 @@ export default {
     const t = m.text.trim();
     if (t === "/start") { await say(env, chat, "Send /test Hurrem Sultan for 4 sample images, or /story <topic> for a full video."); return new Response("ok"); }
     const mm = t.match(/^\/(test|story)\s+(.+)/i);
-    const topic = mm ? mm[2] : t;
-    const preview = mm ? mm[1].toLowerCase() === "test" : false;
+    let topic = mm ? mm[2] : t; const preview = mm ? mm[1].toLowerCase() === "test" : false;
+    let minutes = 1, parts = 1;
+    const mp = topic.match(/\b(\d+)\s*parts?\b/i); if (mp) { parts = Math.min(+mp[1], 20); topic = topic.replace(mp[0], ""); }
+    const mn = topic.match(/\b(\d+)\s*min(ute)?s?\b/i); if (mn) { minutes = Math.min(+mn[1], 15); topic = topic.replace(mn[0], ""); }
     const id = Date.now().toString(36);
-    await env.KV.put(`job:${id}`, JSON.stringify({ id, chat, topic, preview, scenes: preview ? 4 : 12, state: "new" }), { expirationTtl: 604800 });
-    await say(env, chat, `Got it: ${topic}. Researching and writing the script.`);
+    await env.KV.put(`job:${id}`, JSON.stringify({ id, chat, topic: topic.trim(), preview, minutes, parts, part: 1, state: "new" }), { expirationTtl: 604800 });
+    await say(env, chat, `Got it: ${topic.trim()}${preview ? " (test, 4 images)" : `, ${parts} part(s) of ${minutes} min`}. Researching and writing the script.`);
     return new Response("ok");
   },
 };
