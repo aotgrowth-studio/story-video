@@ -55,7 +55,7 @@ async function research(topic) {
   } catch { return { title: topic, text: "" }; }
 }
 
-const STYLE = "same cartoon character with big round white head, two small black dot eyes, thick black outline, green dress and white headscarf, in a richly painted dark moody scene, polished digital painting, cinematic, no text, no letters";
+const STYLE = "same cartoon man character with big round white head, two small black dot eyes, no mouth, thick black outline, navy jacket with high collar and small backpack, in a dark moody painted horror scene, polished digital painting, cinematic, no text, no letters";
 function scriptPrompt(topic, src, lines, prev, part, parts) {
   return `You write narrated story videos in second person ("you"), hook in the first 3 seconds, a cliffhanger at the end of the part. Topic: "${topic}". This is part ${part} of ${parts}.
 ${prev ? "Story so far: " + prev + "\nContinue from there, do not repeat." : ""}
@@ -98,7 +98,7 @@ async function step(env, job) {
   if (job.state === "images") {
     const ref = await env.KV.get("ref:char", "arrayBuffer");
     const t0 = Date.now();
-    while (job.images < job.shots.length && Date.now() - t0 < 20000) {
+    while (job.images < job.shots.length && Date.now() - t0 < 24000) {
       const i = job.images;
       let bin;
       try { bin = await klein(env, job.shots[i] + ". " + STYLE, 768, 432, ref ? [ref] : []); }
