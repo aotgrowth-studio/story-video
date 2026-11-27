@@ -1,0 +1,11 @@
+name = "story-video-bot"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+[ai]
+binding = "AI"
+[triggers]
+crons = ["* * * * *"]
+[[kv_namespaces]]
+binding = "KV"
+id = "a2823ca587374e1ba6f90b37ed6d4178"
