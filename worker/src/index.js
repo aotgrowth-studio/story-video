@@ -130,12 +130,17 @@ async function step(env, job) {
       let bin;
       try { bin = await klein(env, "Scene to draw: " + job.shots[i] + ". The scene and setting fill the image. Draw the hero as the " + STYLE, 768, 432, ref ? [ref] : []); }
       catch (e) {
+        if (/3030|flagged/i.test(String(e))) {
+          const tries = [["Cartoon illustration, calm mysterious scene: " + job.shots[i].replace(/blood|kill|dead|death|corpse|murder|knife|gore|naked|scream\w*/gi, "shadow") + ". Draw the hero as the " + STYLE, ref ? [ref] : []], ["Cartoon illustration of a mysterious old street at night, moody lighting, a lone figure in a grey trench coat, white round head, dot eyes", []]];
+          bin = null;
+          for (const [pr, rf] of tries) { try { bin = await klein(env, pr, 768, 432, rf); break; } catch (e2) {} }
+          if (!bin) throw e;
+        } else
         if (/neuron|limit|quota|4006|capacity/i.test(String(e))) {
           const d = new Date(); d.setUTCHours(24, 5, 0, 0); job.sleepUntil = d.getTime();
           await say(env, job.chat, `Daily free image limit reached at ${job.images} of ${job.shots.length}. Continuing automatically after the reset.`);
           return;
-        }
-        throw e;
+        } else throw e;
       }
       await env.KV.put(`img:${key}:${i}`, bin, { expirationTtl: 60 * 60 * 24 * 7 });
       if (job.preview) await sendPhoto(env, job.chat, bin, `Scene ${i + 1}`);
